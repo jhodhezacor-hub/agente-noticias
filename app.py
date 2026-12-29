@@ -37,7 +37,8 @@ if not st.session_state.autenticado:
 @st.cache_resource
 def obtener_host_pinecone():
     pc = Pinecone(api_key=PINECONE_API_KEY)
-    return pc.describe_index(PINECONE_INDEX).host
+    host = pc.describe_index(PINECONE_INDEX).host
+    return host.replace("https://", "").replace("http://", "").strip("/")
 
 PINECONE_HOST = obtener_host_pinecone()
 
