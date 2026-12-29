@@ -1,89 +1,134 @@
 import streamlit as st
 from pypdf import PdfReader
+from pinecone import Pinecone
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_google_genai import GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI
-from langchain_community.vectorstores import FAISS
+from langchain_google_genai import ChatGoogleGenerativeAI
 
-st.set_page_config(page_title="Agente de Noticias Financieras", page_icon="📰")
-st.title("📰 Agente de Noticias Financieras")
+st.set_page_config(page_title="Agente de Noticias Financieras", page_icon="📰", layout="wide")
 
-# 1. Leer la API Key (desde Streamlit Secrets en la nube o ingresada en la barra lateral)
+# 1. Cargar secretos de Streamlit Cloud
 try:
-    api_key = st.secrets["GOOGLE_API_KEY"]
+    GOOGLE_API_KEY = st.secrets["GOOGLE_API_KEY"]
+    PINECONE_API_KEY = st.secrets["PINECONE_API_KEY"]
+    PINECONE_INDEX = st.secrets.get("PINECONE_INDEX", "vibrant-willow")
+    APP_PASSWORD = st.secrets.get("APP_PASSWORD", "equipo2026")
+    ADMIN_PASSWORD = st.secrets.get("ADMIN_PASSWORD", "admin2026")
 except Exception:
-    api_key = None
+    st.error("Faltan configurar las claves en Streamlit Secrets.")
+    st.stop()
+
+# 2. Control de acceso al chat
+if "autenticado" not in st.session_state:
+    st.session_state.autenticado = False
+
+if not st.session_state.autenticado:
+    st.title("🔒 Acceso al Agente de Noticias Financieras")
+    pwd = st.text_input("Ingresa la contraseña del equipo:", type="password")
+    if st.button("Ingresar"):
+        if pwd == APP_PASSWORD or pwd == ADMIN_PASSWORD:
+            st.session_state.autenticado = True
+            st.rerun()
+        else:
+            st.error("Contraseña incorrecta.")
+    st.stop()
+
+# 3. Conexión a Pinecone
+@st.cache_resource
+def obtener_indice():
+    pc = Pinecone(api_key=PINECONE_API_KEY)
+    return pc.Index(PINECONE_INDEX)
+
+index = obtener_indice()
+
+# 4. Barra lateral: Carga de PDFs solo para Administrador
 with st.sidebar:
-    st.header("Configuración")
-    if not api_key:
-        api_key = st.text_input("Google API Key", type="password")
-    
+    st.header("📰 Panel de Control")
+    st.caption(f"Conectado a Pinecone: `{PINECONE_INDEX}`")
+
+    if st.button("Limpiar conversación"):
+        st.session_state.mensajes = []
+        st.rerun()
+
     st.divider()
-    st.header("Boletines Semanales")
-    archivos_pdf = st.file_uploader(
-        "Sube los PDFs de noticias", 
-        type=["pdf"], 
-        accept_multiple_files=True
-    )
-    procesar = st.button("Procesar documentos")
+    with st.expander("🔐 Modo Administrador (Subir PDFs)"):
+        admin_input = st.text_input("Clave de administrador", type="password")
+        if admin_input == ADMIN_PASSWORD:
+            archivos_pdf = st.file_uploader(
+                "Sube los nuevos boletines semanales",
+                type=["pdf"],
+                accept_multiple_files=True
+            )
+            if st.button("Guardar en base de datos"):
+                if not archivos_pdf:
+                    st.warning("Selecciona al menos un PDF.")
+                else:
+                    with st.spinner("Extrayendo texto y guardando en Pinecone..."):
+                        splitter = RecursiveCharacterTextSplitter(
+                            chunk_size=1000,
+                            chunk_overlap=200
+                        )
+                        registros = []
+                        for pdf in archivos_pdf:
+                            lector = PdfReader(pdf)
+                            for num_pag, pagina in enumerate(lector.pages, start=1):
+                                texto = pagina.extract_text()
+                                if texto and texto.strip():
+                                    fragmentos = splitter.split_text(texto)
+                                    for i, frag in enumerate(fragmentos, start=1):
+                                        registros.append({
+                                            "_id": f"{pdf.name}-p{num_pag}-c{i}",
+                                            "text": frag,
+                                            "source": pdf.name,
+                                            "page": num_pag
+                                        })
+                        # Subir en lotes de 90 (límite de Pinecone por petición es 96)
+                        for i in range(0, len(registros), 90):
+                            index.upsert_records("__default__", registros[i:i+90])
+                    st.success(f"¡Listo! {len(archivos_pdf)} PDF(s) guardados permanentemente.")
+        elif admin_input:
+            st.error("Clave de administrador incorrecta.")
 
-# 2. Función para procesar los PDFs y crear el índice de búsqueda (RAG)
-def procesar_pdfs(pdfs, key):
-    texto_completo = ""
-    for pdf in pdfs:
-        lector = PdfReader(pdf)
-        for pagina in lector.pages:
-            texto = pagina.extract_text()
-            if texto:
-                texto_completo += f"\n--- Fuente: {pdf.name} ---\n" + texto
+# 5. Interfaz principal del Chat
+st.title("📰 Agente de Noticias Financieras")
+st.caption("Consulta sobre fintechs, financiamiento, crédito, emisión de bonos, mercado de valores, SBS y AFP.")
 
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-    fragmentos = splitter.split_text(texto_completo)
-
-    embeddings = GoogleGenerativeAIEmbeddings(
-        model="models/text-embedding-004", 
-        google_api_key=key
-    )
-    vectorstore = FAISS.from_texts(fragmentos, embedding=embeddings)
-    return vectorstore
-
-# Inicializar estado de sesión
-if "vectorstore" not in st.session_state:
-    st.session_state.vectorstore = None
 if "mensajes" not in st.session_state:
     st.session_state.mensajes = []
 
-if procesar:
-    if not api_key:
-        st.sidebar.error("Ingresa tu Google API Key primero.")
-    elif not archivos_pdf:
-        st.sidebar.warning("Sube al menos un archivo PDF.")
-    else:
-        with st.spinner("Leyendo e indexando boletines..."):
-            st.session_state.vectorstore = procesar_pdfs(archivos_pdf, api_key)
-        st.sidebar.success(f"¡Listo! {len(archivos_pdf)} PDF(s) procesados.")
-
-# 3. Mostrar historial de chat
 for msg in st.session_state.mensajes:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-# 4. Caja de preguntas
-if pregunta := st.chat_input("Ej. ¿Qué emisiones de bonos hubo esta semana?"):
+if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamiento?"):
     st.session_state.mensajes.append({"role": "user", "content": pregunta})
     with st.chat_message("user"):
         st.markdown(pregunta)
 
-    if st.session_state.vectorstore is None:
-        respuesta = "Por favor, sube y procesa al menos un PDF en la barra lateral primero."
-    else:
-        with st.chat_message("assistant"):
-            with st.spinner("Analizando boletines..."):
-                docs = st.session_state.vectorstore.similarity_search(pregunta, k=6)
-                contexto = "\n\n".join([d.page_content for d in docs])
+    with st.chat_message("assistant"):
+        with st.spinner("Buscando en el historial de boletines..."):
+            resultados = index.search(
+                namespace="__default__",
+                query={"inputs": {"text": pregunta}, "top_k": 8}
+            )
+            hits = resultados.get("result", {}).get("hits", [])
 
-                prompt = f"""Eres un analista de noticias financieras (fintechs, crédito, emisión de bonos, mercado de valores, SBS y AFP).
-Responde en español de forma clara y ejecutiva, usando ÚNICAMENTE la siguiente información extraída de los boletines.
-Si el dato no aparece en el contexto, responde: "No encontré esa información en los boletines cargados".
+            if not hits:
+                respuesta = "No encontré información relacionada en los boletines cargados."
+            else:
+                contexto = ""
+                fuentes_unicas = set()
+                for hit in hits:
+                    campos = hit.get("fields", {})
+                    texto = campos.get("text", "")
+                    archivo = campos.get("source", "Desconocido")
+                    pagina = campos.get("page", "")
+                    etiqueta_fuente = f"- **{archivo}**" + (f" (Pág. {pagina})" if pagina else "")
+                    fuentes_unicas.add(etiqueta_fuente)
+                    contexto += f"\n[Fuente: {archivo}]\n{texto}\n"
+
+                prompt = f"""Eres un analista senior de noticias financieras (fintechs, financiamiento, crédito, emisión de bonos, mercado de valores, SBS y AFP).
+Responde en español de forma clara, ejecutiva y directa, usando ÚNICAMENTE la información del contexto proporcionado.
+Si la información no aparece en el contexto, responde exactamente: "No encontré esa información en los boletines cargados".
 
 Contexto:
 {contexto}
@@ -91,11 +136,14 @@ Contexto:
 Pregunta del usuario: {pregunta}"""
 
                 llm = ChatGoogleGenerativeAI(
-                    model="gemini-2.5-flash", 
-                    google_api_key=api_key,
+                    model="gemini-2.5-flash",
+                    google_api_key=GOOGLE_API_KEY,
                     temperature=0.2
                 )
-                respuesta = llm.invoke(prompt).content
-                st.markdown(respuesta)
+                respuesta_llm = llm.invoke(prompt).content
+                bloque_fuentes = "\n\n---\n**Fuentes consultadas:**\n" + "\n".join(sorted(fuentes_unicas))
+                respuesta = respuesta_llm + bloque_fuentes
+
+            st.markdown(respuesta)
 
     st.session_state.mensajes.append({"role": "assistant", "content": respuesta})
