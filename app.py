@@ -130,7 +130,8 @@ if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamien
                         "query": pregunta
                     }
                 ],
-                "top_k": 8
+                "top_k": 8,
+                "include_fields": ["text", "source", "page"]
             }
 
             resp = requests.post(url_search, headers=HEADERS_PINECONE, json=payload)
@@ -139,8 +140,7 @@ if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamien
                 st.stop()
 
             resultados = resp.json()
-            st.write("DEBUG Pinecone:", resultados)
-            hits = resultados.get("documents", resultados.get("result", {}).get("hits", []))
+            hits = resultados.get("matches", [])
 
 
             if not hits:
