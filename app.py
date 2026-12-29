@@ -139,7 +139,9 @@ if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamien
                 st.stop()
 
             resultados = resp.json()
+            st.write("DEBUG Pinecone:", resultados)
             hits = resultados.get("documents", resultados.get("result", {}).get("hits", []))
+
 
             if not hits:
                 respuesta = "No encontré información relacionada en los boletines cargados."
