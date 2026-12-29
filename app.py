@@ -171,7 +171,7 @@ Pregunta del usuario: {pregunta}"""
                     google_api_key=GOOGLE_API_KEY,
                     temperature=0.2
                 )
-                                contenido = llm.invoke(prompt).content
+                contenido = llm.invoke(prompt).content
                 if isinstance(contenido, list):
                     respuesta_llm = "".join(
                         bloque.get("text", "") if isinstance(bloque, dict) else str(bloque)
