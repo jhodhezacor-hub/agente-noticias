@@ -171,9 +171,18 @@ Pregunta del usuario: {pregunta}"""
                     google_api_key=GOOGLE_API_KEY,
                     temperature=0.2
                 )
-                respuesta_llm = llm.invoke(prompt).content
+                                contenido = llm.invoke(prompt).content
+                if isinstance(contenido, list):
+                    respuesta_llm = "".join(
+                        bloque.get("text", "") if isinstance(bloque, dict) else str(bloque)
+                        for bloque in contenido
+                    )
+                else:
+                    respuesta_llm = str(contenido)
+
                 bloque_fuentes = "\n\n---\n**Fuentes consultadas:**\n" + "\n".join(sorted(fuentes_unicas))
                 respuesta = respuesta_llm + bloque_fuentes
+
 
             st.markdown(respuesta)
 
