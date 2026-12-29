@@ -1,4 +1,5 @@
 import streamlit as st
+import requests
 from pypdf import PdfReader
 from pinecone import Pinecone
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -34,11 +35,11 @@ if not st.session_state.autenticado:
 
 # 3. Conexión a Pinecone
 @st.cache_resource
-def obtener_indice():
+def obtener_host_pinecone():
     pc = Pinecone(api_key=PINECONE_API_KEY)
-    return pc.Index(PINECONE_INDEX)
+    return pc.describe_index(PINECONE_INDEX).host
 
-index = obtener_indice()
+PINECONE_HOST = obtener_host_pinecone()
 
 # 4. Barra lateral: Carga de PDFs solo para Administrador
 with st.sidebar:
@@ -106,11 +107,25 @@ if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamien
 
     with st.chat_message("assistant"):
         with st.spinner("Buscando en el historial de boletines..."):
-            resultados = index.search(
-                namespace="__default__",
-                query={"inputs": {"text": pregunta}, "top_k": 8}
-            )
-            hits = resultados.get("result", {}).get("hits", [])
+            url = f"https://{PINECONE_HOST}/namespaces/__default__/documents/search"
+            headers = {
+                "Api-Key": PINECONE_API_KEY,
+                "Content-Type": "application/json",
+                "X-Pinecone-API-Version": "2026-07"
+            }
+            payload = {
+                "query": {
+                    "inputs": {"text": pregunta},
+                    "top_k": 8
+                }
+            }
+            resp = requests.post(url, headers=headers, json=payload)
+            if not resp.ok:
+                st.error(f"Error de Pinecone ({resp.status_code}): {resp.text}")
+                st.stop()
+
+            resultados = resp.json()
+            hits = resultados.get("result", {}).get("hits", resultados.get("documents", []))
 
             if not hits:
                 respuesta = "No encontré información relacionada en los boletines cargados."
