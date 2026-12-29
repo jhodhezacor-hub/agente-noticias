@@ -1,5 +1,5 @@
-import streamlit as st
 import requests
+import streamlit as st
 from pypdf import PdfReader
 from pinecone import Pinecone
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -33,7 +33,7 @@ if not st.session_state.autenticado:
             st.error("Contraseña incorrecta.")
     st.stop()
 
-# 3. Conexión a Pinecone
+# 3. Obtener el Host de Pinecone limpio
 @st.cache_resource
 def obtener_host_pinecone():
     pc = Pinecone(api_key=PINECONE_API_KEY)
@@ -41,6 +41,11 @@ def obtener_host_pinecone():
     return host.replace("https://", "").replace("http://", "").strip("/")
 
 PINECONE_HOST = obtener_host_pinecone()
+HEADERS_PINECONE = {
+    "Api-Key": PINECONE_API_KEY,
+    "Content-Type": "application/json",
+    "X-Pinecone-API-Version": "2026-07"
+}
 
 # 4. Barra lateral: Carga de PDFs solo para Administrador
 with st.sidebar:
@@ -69,7 +74,7 @@ with st.sidebar:
                             chunk_size=1000,
                             chunk_overlap=200
                         )
-                        registros = []
+                        documentos = []
                         for pdf in archivos_pdf:
                             lector = PdfReader(pdf)
                             for num_pag, pagina in enumerate(lector.pages, start=1):
@@ -77,15 +82,24 @@ with st.sidebar:
                                 if texto and texto.strip():
                                     fragmentos = splitter.split_text(texto)
                                     for i, frag in enumerate(fragmentos, start=1):
-                                        registros.append({
+                                        documentos.append({
                                             "_id": f"{pdf.name}-p{num_pag}-c{i}",
                                             "text": frag,
                                             "source": pdf.name,
                                             "page": num_pag
                                         })
-                        # Subir en lotes de 90 (límite de Pinecone por petición es 96)
-                        for i in range(0, len(registros), 90):
-                            index.upsert_records("__default__", registros[i:i+90])
+
+                        url_upsert = f"https://{PINECONE_HOST}/namespaces/__default__/documents/upsert"
+                        for i in range(0, len(documentos), 90):
+                            resp_up = requests.post(
+                                url_upsert,
+                                headers=HEADERS_PINECONE,
+                                json={"documents": documentos[i:i+90]}
+                            )
+                            if not resp_up.ok:
+                                st.error(f"Error al subir ({resp_up.status_code}): {resp_up.text}")
+                                st.stop()
+
                     st.success(f"¡Listo! {len(archivos_pdf)} PDF(s) guardados permanentemente.")
         elif admin_input:
             st.error("Clave de administrador incorrecta.")
@@ -108,25 +122,25 @@ if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamien
 
     with st.chat_message("assistant"):
         with st.spinner("Buscando en el historial de boletines..."):
-            url = f"https://{PINECONE_HOST}/namespaces/__default__/documents/search"
-            headers = {
-                "Api-Key": PINECONE_API_KEY,
-                "Content-Type": "application/json",
-                "X-Pinecone-API-Version": "2026-07"
-            }
+            url_search = f"https://{PINECONE_HOST}/namespaces/__default__/documents/search"
             payload = {
-                "query": {
-                    "inputs": {"text": pregunta},
-                    "top_k": 8
-                }
+                "score_by": [
+                    {
+                        "query_string": {
+                            "query": pregunta
+                        }
+                    }
+                ],
+                "top_k": 8
             }
-            resp = requests.post(url, headers=headers, json=payload)
+
+            resp = requests.post(url_search, headers=HEADERS_PINECONE, json=payload)
             if not resp.ok:
                 st.error(f"Error de Pinecone ({resp.status_code}): {resp.text}")
                 st.stop()
 
             resultados = resp.json()
-            hits = resultados.get("result", {}).get("hits", resultados.get("documents", []))
+            hits = resultados.get("documents", resultados.get("result", {}).get("hits", []))
 
             if not hits:
                 respuesta = "No encontré información relacionada en los boletines cargados."
@@ -134,7 +148,7 @@ if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamien
                 contexto = ""
                 fuentes_unicas = set()
                 for hit in hits:
-                    campos = hit.get("fields", {})
+                    campos = hit.get("fields", hit)
                     texto = campos.get("text", "")
                     archivo = campos.get("source", "Desconocido")
                     pagina = campos.get("page", "")
