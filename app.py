@@ -126,9 +126,8 @@ if pregunta := st.chat_input("Ej. ¿Qué noticias hubo sobre BBVA o financiamien
             payload = {
                 "score_by": [
                     {
-                        "query_string": {
-                            "query": pregunta
-                        }
+                        "type": "query_string",
+                        "query": pregunta
                     }
                 ],
                 "top_k": 8
