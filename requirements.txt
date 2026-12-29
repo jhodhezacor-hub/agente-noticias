@@ -2,5 +2,4 @@ streamlit
 pypdf
 langchain-text-splitters
 langchain-google-genai
-langchain-community
-faiss-cpu
+pinecone
