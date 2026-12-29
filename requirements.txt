@@ -1,5 +1,6 @@
 streamlit
 pypdf
+requests
 langchain-text-splitters
 langchain-google-genai
 pinecone
